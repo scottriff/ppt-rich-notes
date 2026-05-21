@@ -1,0 +1,2 @@
+# Source maps — useful for debugging but not required to install/run the add-in
+*.js.map
