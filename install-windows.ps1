@@ -53,17 +53,42 @@ catch {
 }
 Write-Host '  Manifest saved.' -ForegroundColor Green
 
-# Step 3 - register as a Trusted Add-in Catalog
-# Office reads `HKCU\...\WEF\Developer\<arbitrary-id>` to discover sideloaded
-# manifests. We use a stable folder path so re-running the script overwrites
-# the existing registration instead of creating duplicates.
+# Step 3 - register with Office's WEF sideloader.
+# Critical: Office expects (a) the registry VALUE NAME to be the manifest's <Id> GUID,
+# and (b) the VALUE DATA to be the full path to the manifest.xml FILE (not the folder).
+# Using a non-GUID name or a folder path causes Office to silently ignore the entry —
+# the add-in installs without errors but never appears on the ribbon.
 if (-not (Test-Path $RegistryKey)) {
     New-Item -Path $RegistryKey -Force | Out-Null
 }
-$registrationId = 'PptRichNotes'
-$valueName = $registrationId
-New-ItemProperty -Path $RegistryKey -Name $valueName -Value $InstallDir -PropertyType String -Force | Out-Null
-Write-Host '  Registered with Office.' -ForegroundColor Green
+try {
+    [xml]$manifestXml = Get-Content $ManifestPath
+    $ns = New-Object System.Xml.XmlNamespaceManager($manifestXml.NameTable)
+    $ns.AddNamespace('o', 'http://schemas.microsoft.com/office/appforoffice/1.1')
+    $manifestId = $manifestXml.SelectSingleNode('/o:OfficeApp/o:Id', $ns).InnerText
+}
+catch {
+    Write-Host '  Could not read <Id> from manifest. Aborting.' -ForegroundColor Red
+    Write-Host ('  Error: {0}' -f $_.Exception.Message) -ForegroundColor Yellow
+    Read-Host 'Press Enter to close'
+    exit 1
+}
+
+# Clean up any prior entries pointing at the same install folder (file path or folder path).
+# This handles upgrade from old installer versions that used non-GUID value names.
+Get-ItemProperty -Path $RegistryKey -ErrorAction SilentlyContinue | ForEach-Object {
+    foreach ($prop in $_.PSObject.Properties) {
+        if ($prop.Name -in 'PSPath','PSParentPath','PSChildName','PSDrive','PSProvider') { continue }
+        $val = $prop.Value
+        if ($val -is [string] -and ($val -eq $InstallDir -or $val -eq $ManifestPath)) {
+            Remove-ItemProperty -Path $RegistryKey -Name $prop.Name -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+# Register with manifest GUID as value name + file path as value data.
+New-ItemProperty -Path $RegistryKey -Name $manifestId -Value $ManifestPath -PropertyType String -Force | Out-Null
+Write-Host ('  Registered with Office. Manifest Id: {0}' -f $manifestId) -ForegroundColor Green
 
 Write-Host ''
 Write-Host '======================================================' -ForegroundColor Green
@@ -78,6 +103,6 @@ Write-Host '======================================================' -ForegroundC
 Write-Host ''
 Write-Host '  To update the add-in later: just re-run this script.' -ForegroundColor Gray
 Write-Host '  To uninstall: delete the registry value at' -ForegroundColor Gray
-Write-Host ('    {0}\{1}' -f $RegistryKey, $valueName) -ForegroundColor Gray
+Write-Host ('    {0}\{1}' -f $RegistryKey, $manifestId) -ForegroundColor Gray
 Write-Host ''
 Read-Host 'Press Enter to close'
